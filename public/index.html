@@ -1560,15 +1560,23 @@ function VoiceStockPanel({stockCk,setStockCk,getOrdered,onClose}){
   const [listening,setListening]=useState(false);
   const [err,setErr]=useState("");
   const [results,setResults]=useState(null);
-  const recRef=React.useRef(null);
-  const textRef=React.useRef("");
+  const recRef=React.useRef(null);       // session de reconnaissance en cours
+  const wantRef=React.useRef(false);     // l'utilisateur veut encore dicter ?
+  const doneRef=React.useRef("");        // texte validé des sessions précédentes
+  const curRef=React.useRef("");         // texte de la session en cours
+  const gotRef=React.useRef(false);      // la session en cours a-t-elle reçu du texte ?
+  const retryRef=React.useRef(0);        // relances sans aucun texte reçu
+  const watchRef=React.useRef(null);     // minuteur de surveillance
   const ckRef=React.useRef(stockCk);ckRef.current=stockCk;
-  useEffect(()=>()=>{try{recRef.current&&recRef.current.abort();}catch(e){}},[]);
+  useEffect(()=>()=>{wantRef.current=false;clearTimeout(watchRef.current);try{recRef.current&&recRef.current.abort();}catch(e){}},[]);
 
   const allArticles=useMemo(()=>{const out=[];DATA.stock.forEach(c=>getOrdered(c).forEach(n=>out.push({cat:c.nom,nom:n,key:c.nom+"__"+n})));return out;},[getOrdered]);
+  const fullText=()=>[doneRef.current,curRef.current].filter(s=>s.trim()).join(", ");
 
   function apply(raw){
-    const terms=parseDictation(raw);if(!terms.length){setErr("Je n'ai reconnu aucun article.");return;}
+    const seen=new Set();
+    const terms=parseDictation(raw).filter(t=>{const k=normTokens(t).join(" ");if(seen.has(k))return false;seen.add(k);return true;});
+    if(!terms.length){setErr("Je n'ai reconnu aucun article. Réessayez ou tapez la liste.");return;}
     const ns={...ckRef.current};const res=[];
     terms.forEach(term=>{
       const cands=allArticles.map(a=>({...a,sc:matchScore(a.nom,term)})).filter(a=>a.sc>0)
@@ -1579,21 +1587,67 @@ function VoiceStockPanel({stockCk,setStockCk,getOrdered,onClose}){
     });
     setStockCk(ns);setResults(res);setErr("");
   }
-  function start(){
-    if(!SR)return;setErr("");setResults(null);textRef.current="";setText("");
-    try{
-      const rec=new SR();rec.lang="fr-FR";rec.interimResults=true;rec.continuous=true;
-      let finalTxt="";
-      rec.onresult=e=>{let interim="";for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];
-        if(r.isFinal)finalTxt+=(finalTxt?", ":"")+r[0].transcript.trim();else interim+=r[0].transcript;}
-        textRef.current=(finalTxt+(interim?(finalTxt?", ":"")+interim:"")).trim();setText(textRef.current);};
-      rec.onerror=e=>{setErr(e.error==="not-allowed"?"Micro refusé : autorisez le micro dans les réglages.":
-        e.error==="no-speech"?"Je n'ai rien entendu, réessayez.":"Dictée indisponible ici : utilisez le micro du clavier dans la zone de texte.");};
-      rec.onend=()=>{setListening(false);recRef.current=null;if(textRef.current.trim())apply(textRef.current);};
-      recRef.current=rec;rec.start();setListening(true);
-    }catch(e){setErr("Dictée indisponible ici : utilisez le micro du clavier dans la zone de texte.");setListening(false);}
+  function finish(){
+    wantRef.current=false;clearTimeout(watchRef.current);setListening(false);
+    const t=fullText();if(t.trim())apply(t);
+    else if(!err)setErr("Je n'ai rien entendu. Appuyez sur « Réessayer » ou utilisez le micro du clavier.");
   }
-  function stop(){try{recRef.current&&recRef.current.stop();}catch(e){}}
+  // Lance UNE session courte. iOS coupe l'écoute à chaque pause : on relance tant que l'utilisateur n'a pas fini.
+  function launch(){
+    if(!wantRef.current)return;
+    if(recRef.current){try{recRef.current.abort();}catch(e){}recRef.current=null;}
+    let rec;
+    try{rec=new SR();}catch(e){wantRef.current=false;setListening(false);setErr("Dictée indisponible sur cet appareil : utilisez le micro du clavier.");return;}
+    rec.lang="fr-FR";rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;
+    curRef.current="";gotRef.current=false;
+    rec.onresult=e=>{
+      // On relit TOUS les résultats de la session (iOS les renvoie parfois en double ou cumulés)
+      let t="";
+      for(let i=0;i<e.results.length;i++){const piece=(e.results[i][0].transcript||"").trim();if(!piece)continue;
+        const nt=normTxt(t),np=normTxt(piece);
+        if(!nt||np.startsWith(nt))t=piece;          // morceau cumulé (iOS) : il remplace
+        else if(!nt.endsWith(np))t+=" "+piece;}     // morceau nouveau : on l'ajoute
+      t=t.trim();if(!t)return;
+      gotRef.current=true;retryRef.current=0;clearTimeout(watchRef.current);
+      curRef.current=t;setText(fullText());setErr("");
+    };
+    rec.onerror=e=>{
+      const c=e.error;
+      if(c==="aborted"||c==="no-speech")return; // relance gérée dans onend
+      wantRef.current=false;
+      setErr(c==="network"?"Pas de connexion : la dictée d'Apple a besoin d'Internet. Réessayez ou utilisez le micro du clavier.":
+        c==="not-allowed"||c==="service-not-allowed"?"Micro ou dictée non autorisés : Réglages › Safari (ou l'app) › Micro, et Réglages › Général › Clavier › Dictée activée.":
+        c==="audio-capture"?"Le micro est occupé (appel, autre appli…). Fermez-la puis réessayez.":
+        "La dictée a échoué ("+c+"). Réessayez ou utilisez le micro du clavier.");
+    };
+    rec.onend=()=>{
+      if(recRef.current===rec)recRef.current=null;
+      clearTimeout(watchRef.current);
+      // Mémorise le texte de cette session avant d'en lancer une autre
+      if(curRef.current.trim()){doneRef.current=[doneRef.current,curRef.current].filter(s=>s.trim()).join(", ");curRef.current="";}
+      if(!wantRef.current){setListening(false);return;}
+      if(!gotRef.current){retryRef.current++;
+        if(retryRef.current>3){finish();return;}}
+      setTimeout(launch,250); // petite pause : iOS refuse un redémarrage immédiat
+    };
+    recRef.current=rec;
+    try{rec.start();}catch(e){recRef.current=null;setTimeout(launch,400);return;}
+    // Surveillance : si rien n'arrive en 7 s, on relance la session (cas « j'écoute mais rien ne s'écrit »)
+    watchRef.current=setTimeout(()=>{if(wantRef.current&&!gotRef.current){try{rec.abort();}catch(e){}}},7000);
+  }
+  function start(){
+    if(!SR||listening)return;
+    setErr("");setResults(null);setText("");doneRef.current="";curRef.current="";retryRef.current=0;
+    wantRef.current=true;setListening(true);launch();
+  }
+  function stop(){
+    wantRef.current=false;clearTimeout(watchRef.current);
+    const rec=recRef.current;
+    if(rec){try{rec.stop();}catch(e){}
+      // Laisse 600 ms à iOS pour livrer les derniers mots, puis applique
+      setTimeout(()=>{if(recRef.current===rec){try{rec.abort();}catch(e){}recRef.current=null;}finish();},600);}
+    else finish();
+  }
   function choose(i,key){const r=results[i];const ns={...stockCk};
     if(r.chosen&&!r.already)delete ns[r.chosen];
     const already=!!ns[key];ns[key]=true;setStockCk(ns);
@@ -1609,7 +1663,7 @@ function VoiceStockPanel({stockCk,setStockCk,getOrdered,onClose}){
         background:listening?C.danger:C.gold,color:"#fff"}}>{listening?"⏹ J'ai fini de dicter":"🎤 Appuyer et dicter"}</button>
       :<p style={{fontSize:11,color:C.tM,margin:"0 0 6px"}}>Touchez la zone ci-dessous puis le 🎤 du clavier pour dicter.</p>}
     {listening&&<p style={{fontSize:11,color:C.danger,margin:"6px 0 0",textAlign:"center"}}>● J'écoute… ex : « tomates, lait, pâtes et papier toilette »</p>}
-    <textarea value={text} onChange={e=>{setText(e.target.value);textRef.current=e.target.value;}} rows={3}
+    <textarea value={text} onChange={e=>{setText(e.target.value);doneRef.current=e.target.value;curRef.current="";}} rows={3}
       placeholder="tomates, lait, pâtes, papier toilette…"
       style={{width:"100%",marginTop:8,padding:8,borderRadius:8,border:`1px solid ${C.bdr}`,fontSize:13,boxSizing:"border-box",fontFamily:"inherit"}}/>
     {!listening&&<div style={{display:"flex",gap:6,marginTop:6}}>
@@ -1617,7 +1671,10 @@ function VoiceStockPanel({stockCk,setStockCk,getOrdered,onClose}){
         background:text.trim()?C.fL:C.bdrL,color:text.trim()?"#fff":C.tL,cursor:text.trim()?"pointer":"default"}}>✓ Cocher ces articles</button>
       <button onClick={onClose} style={{padding:"10px 12px",borderRadius:8,border:`1px solid ${C.bdr}`,background:"#fff",fontSize:13,cursor:"pointer"}}>Fermer</button>
     </div>}
-    {err&&<p style={{fontSize:11,color:C.danger,margin:"6px 0 0"}}>{err}</p>}
+    {err&&<div style={{marginTop:6,padding:"8px 10px",borderRadius:8,background:C.dangerBg,display:"flex",alignItems:"center",gap:8}}>
+      <span style={{flex:1,fontSize:11,color:C.danger}}>{err}</span>
+      {SR&&!listening&&<button onClick={start} style={{padding:"8px 10px",borderRadius:8,border:"none",background:C.gold,color:"#fff",
+        fontSize:12,fontWeight:700,cursor:"pointer",flexShrink:0}}>🔄 Réessayer</button>}</div>}
     {results&&<div style={{marginTop:10}}>
       <p style={{fontSize:12,fontWeight:700,color:C.forest,margin:"0 0 6px"}}>{okN} article{okN>1?"s":""} coché{okN>1?"s":""} à racheter</p>
       {results.map((r,i)=><div key={i} style={{padding:"6px 8px",borderRadius:6,marginBottom:3,

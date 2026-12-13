@@ -1,4 +1,4 @@
-const CACHE_NAME = "ltf-v9";
+const CACHE_NAME = "ltf-v10";
 const ASSETS = [
   "/",
   "/index.html",
