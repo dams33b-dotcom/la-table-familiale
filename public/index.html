@@ -1105,20 +1105,51 @@ function normTxt(s){return (s||"").toString().toLowerCase().replace(/œ/g,"oe").
 function normTokens(s){return normTxt(s).split(" ").filter(t=>t.length>1||/\d/.test(t)).map(t=>t.length>3?t.replace(/(s|x)$/,""):t);}
 function softMatch(name,query){const q=normTokens(query);if(!q.length)return true;const n=normTokens(name);
   return q.every(qt=>n.some(nt=>nt.includes(qt)));}
-// Synonymes courants à la dictée → nom utilisé dans le stock
-const DICT_SYN={"papier toilette":"pq","papier wc":"pq","papier hygienique":"pq","rouleaux de pq":"pq",
-  "aluminium":"papier alu","papier aluminium":"papier alu","papier sulfurise":"papier cuisson"};
+// Synonymes courants à la dictée → nom(s) utilisé(s) dans le stock (clé = forme simplifiée, sans accent ni pluriel)
+// Pour en ajouter : "mot dit":"nom dans le stock" (ou une liste ["nom 1","nom 2"])
+const DICT_SYN_RAW={
+  "patate":"pomme de terre","pomme de terre":"pomme de terre","pdt":"pomme de terre","frite":"pomme de terre rissolée",
+  "papier toilette":"pq","papier wc":"pq","papier hygienique":"pq","rouleau de papier toilette":"pq",
+  "essuie tout":"sopalin","aluminium":"papier alu","papier aluminium":"papier alu","papier sulfurise":"papier cuisson",
+  "sac poubelle":"poches poubelles","sac congelation":"poches congélation","film alimentaire":"film étirable","cellophane":"film étirable",
+  "produit vaisselle":"liquide vaisselle","savon":"savon liquide mains","deodorant":"déo","shampooing":"shampoing","javel":"désinfectant",
+  "salade":"salade verte","laitue":"salade verte","mache":"salade verte","chevre":["chèvre frais","brique chèvre"],"fromage de chevre":["chèvre frais","brique chèvre"],
+  "mozzarella":"mozza","feta":"fêta","yaourt":["yaourt blanc","yaourt aux fruits"],"yogourt":"yaourt blanc","beurre":["beurre doux","beurre salé"],
+  "lait":["lait de vache","lait d'amande"],"philadelphia":"cream cheese / philadelphia","creme":["crème fraîche","crème fluide mixte"],
+  "riz":["riz thaï & basmati","riz arborio"],"riz basmati":"riz thaï & basmati","riz thai":"riz thaï & basmati","risotto":"riz arborio",
+  "pate":["pâtes 3 min","pâtes cheveux d'anges","pâtes à base de légumes"],"spaghetti":"pâtes 3 min","tagliatelle":"pâtes 3 min",
+  "coquillette":"pâtes 3 min","penne":"pâtes 3 min","fusilli":"pâtes 3 min","semoule":"couscous parfumé","couscous":"couscous parfumé",
+  "baguette":"pain","tortilla":"fajitas (tortillas)","wrap":"fajitas (tortillas)","pita":"pain pita",
+  "huile":["huile olive","huile colza"],"mayo":"mayonnaise","bouillon":"cubes bouillon légumes","cube":"cubes bouillon légumes",
+  "herbe de provence":"herbes provence","jus":"jus de fruits","jus d orange":"jus de fruits","eau":"eau (sant-anna)",
+  "mandarine":"clémentine","pamplemousse":"pomelos","glace":"glace vanille","pignon de pin":"pignon",
+  "poivron":["poivrons"],"oignon":["oignons","oignon rouge"],"tomate":["tomates","tomates cerises"],
+};
+const DICT_SYN={};Object.entries(DICT_SYN_RAW).forEach(([k,v])=>{DICT_SYN[normTokens(k).join(" ")]=Array.isArray(v)?v:[v];});
 // Découpe une dictée en termes : "2 tomates, du lait et des pâtes" → ["tomates","lait","pates"]
 function parseDictation(text){
-  const parts=(text||"").split(/[,;\n.]+|\s+et\s+|\s+puis\s+|\s+ensuite\s+|\s+aussi\s+/i);
+  const parts=(text||"").split(/[,;\n.!?]+|\s+et\s+|\s+puis\s+|\s+ensuite\s+|\s+aussi\s+|\s+avec\s+/i);
   const out=[];
+  const strip=[
+    /^ (alors|euh|bon|donc|ok|oui|et|aussi|puis|ensuite|encore|bien sur) /,
+    /^ (j ai|on a|nous avons|j aurai|il y a) besoin /,
+    /^ (il (me|nous|te|vous) faut|il faut|il faudrait|il faudra|faut|faudrait|faudra) /,
+    /^ (je (voudrais|veux|prends|prendrai)|on (prend|veut|prendra)|il manque|manque) /,
+    /^ (ajoute[rz]?|rajoute[rz]?|achete[rz]?|prendre|prends|mets|met|note[rz]?|pense[rz]? a|plus) /,
+    /^ (\d+([ ,]\d+)?|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|douze|quelques|plusieurs|beaucoup|un peu) /,
+    /^ (kg|g|gr|grammes?|kilos?|litres?|l|cl|ml|paquets?|boites?|pots?|bouteilles?|sachets?|packs?|barquettes?|tranches?|bottes?|filets?|briques?|tubes?|rouleaux?|bocaux|bocal|morceaux?) /,
+    /^ (du|de la|de l|des|de|d|le|la|les|l|en|un|une) /,
+  ];
   parts.forEach(raw=>{let t=" "+normTxt(raw)+" ";
-    t=t.replace(/^ (il (me |nous )?faut|faut|j ai besoin d|acheter|achete|ajoute[rz]?|rajoute[rz]?|mets|prendre|prends) /," ");
-    for(let i=0;i<3;i++){t=t.replace(/\s+/g," ").replace(/^ (\d+([ ,]\d+)?|un|une|deux|trois|quatre|cinq|six|sept|huit|dix|douze|quelques|plusieurs) /," ")
-      .replace(/^ (kg|g|gr|grammes?|kilos?|litres?|l|cl|ml|paquets?|boites?|pots?|bouteilles?|sachets?|packs?|barquettes?|tranches?|bottes?|filets?|briques?|tubes?|rouleaux?) /," ")
-      .replace(/^ (du|de la|de l|des|de|d|le|la|les|l) /," ");}
-    t=t.replace(/\s+/g," ").trim();t=DICT_SYN[t]||t;if(t.length>1)out.push(t);});
+    for(let i=0;i<6;i++){const before=t;strip.forEach(r=>{t=t.replace(/\s+/g," ").replace(r," ");});if(t===before)break;}
+    t=t.replace(/\s+/g," ").trim();if(t.length>1)out.push(t);});
   return out;}
+// Candidats pour un terme dicté : correspondance directe + synonymes
+function findCandidates(articles,term){
+  const syn=DICT_SYN[normTokens(term).join(" ")]||[];
+  return articles.map(a=>{let sc=matchScore(a.nom,term);
+      syn.forEach((sy,i)=>{const v=matchScore(a.nom,sy)-i;if(v>sc)sc=v;});return {...a,sc};})
+    .filter(a=>a.sc>0).sort((a,b)=>b.sc-a.sc||a.nom.length-b.nom.length).slice(0,4);}
 // Score de correspondance entre un terme dicté et un nom d'article
 function matchScore(name,term){const n=normTokens(name),q=normTokens(term);if(!q.length)return 0;
   const bonus=normTxt(name).startsWith(normTxt(term))?5:0;
@@ -1582,8 +1613,7 @@ function VoiceStockPanel({stockCk,setStockCk,getOrdered,onClose}){
     if(!terms.length){setErr("Je n'ai reconnu aucun article. Réessayez ou tapez la liste.");return;}
     const ns={...ckRef.current};const res=[];
     terms.forEach(term=>{
-      const cands=allArticles.map(a=>({...a,sc:matchScore(a.nom,term)})).filter(a=>a.sc>0)
-        .sort((a,b)=>b.sc-a.sc||a.nom.length-b.nom.length).slice(0,4);
+      const cands=findCandidates(allArticles,term);
       if(!cands.length){res.push({term,cands:[],chosen:null});return;}
       const best=cands[0];const already=!!ns[best.key];ns[best.key]=true;
       res.push({term,cands,chosen:best.key,already});
@@ -1672,7 +1702,8 @@ function VoiceStockPanel({stockCk,setStockCk,getOrdered,onClose}){
         {r.cands.length>1&&<div style={{display:"flex",flexWrap:"wrap",gap:4,marginTop:4}}>
           <span style={{fontSize:10,color:C.tL}}>Plutôt :</span>
           {r.cands.filter(c=>c.key!==r.chosen).map(c=><button key={c.key} onClick={()=>choose(i,c.key)}
-            style={{padding:"3px 8px",borderRadius:10,border:`1px solid ${C.bdr}`,background:"#fff",fontSize:11,cursor:"pointer"}}>{c.nom}</button>)}
+            style={{padding:"3px 8px",borderRadius:10,border:`1px solid ${C.bdr}`,background:"#fff",fontSize:11,cursor:"pointer"}}>{c.nom}
+            {r.cands.filter(x=>normTxt(x.nom)===normTxt(c.nom)).length>1&&<span style={{fontSize:9,color:C.tL}}> · {c.cat.toLowerCase()}</span>}</button>)}
         </div>}
       </div>)}
     </div>}
