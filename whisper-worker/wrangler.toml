@@ -1,0 +1,7 @@
+name = "ltf-whisper"
+main = "index.js"
+compatibility_date = "2025-01-01"
+
+# Accès à Workers AI (Whisper)
+[ai]
+binding = "AI"
